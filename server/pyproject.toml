@@ -1,0 +1,20 @@
+[project]
+name = "snow-mcp"
+version = "0.1.0"
+description = "Read-only ServiceNow MCP server for incident.io Nexus Extensions"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.0.0",
+    "httpx>=0.27",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+snow-mcp = "snow_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["snow_mcp"]

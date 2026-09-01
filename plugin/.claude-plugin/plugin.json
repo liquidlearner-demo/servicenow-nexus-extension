@@ -1,0 +1,9 @@
+{
+  "name": "servicenow-context",
+  "version": "0.1.0",
+  "description": "Teaches incident.io Investigations when and how to pull enterprise context from ServiceNow via the ServiceNow MCP connector — recent changes as root-cause candidates, CMDB topology as blast-radius claims, known errors and runbooks as pre-approved mitigations, and incident history as precedent.",
+  "author": {
+    "name": "Chris Bell",
+    "email": "chris.bell@incident.io"
+  }
+}

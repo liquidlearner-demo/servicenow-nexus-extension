@@ -1,0 +1,15 @@
+# incident.io connector proxy dedicated to the ServiceNow PDI MCP server.
+# Runs alongside the demo-harness connector without conflict — separate
+# container name, separate connector identity/token, outbound-only.
+services:
+  servicenow-connector:
+    image: incidentio/connector-proxy:latest
+    container_name: servicenow-pdi-connector
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Scope this proxy to ONLY the snow-mcp server — any other destination
+      # an investigation asks for is rejected by the proxy itself.
+      INCIDENT_CONNECTOR_FORWARD_DEST_ALLOWLIST: "host.docker.internal:8385"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
