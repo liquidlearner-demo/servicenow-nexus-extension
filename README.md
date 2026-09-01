@@ -92,6 +92,14 @@ docs/       Design + SE rollout notes
   `cmdb_ci`, `cmdb_rel_ci`, `change_request`, `incident`, `problem`,
   `kb_knowledge`, `cmdb_ci_outage`, `sys_user_group`, `sys_user_grmember`.
   No AI SKUs involved.
+- **Basic auth restriction (recent releases, incl. fresh PDIs):** ServiceNow
+  now rejects inbound basic auth unless the user is an approved path — a
+  Web-Service-Access-Only service account, a MID server, or a user holding
+  the `snc_basic_auth_api_access` role. Symptom: UI login works but the REST
+  API returns 401 "User is not authenticated". Fix: make the integration
+  user WSAO and/or grant it `snc_basic_auth_api_access`. (On a PDI: grant
+  the role to `admin`.) Longer term this server should grow OAuth support
+  for instances that ban basic auth outright.
 - **Network:** connectors currently reach the MCP server over the public
   internet — front it with TLS + bearer auth (+ IP allowlisting if possible).
   Raise private-network requirements in #stream-ai-extensions.
