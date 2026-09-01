@@ -29,6 +29,23 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
+def _load_env_file() -> None:
+    """Fall back to server/.env (or ./.env) when SNOW_* vars aren't exported."""
+    from pathlib import Path
+    if "SNOW_INSTANCE_URL" in os.environ and "SNOW_PASSWORD" in os.environ:
+        return
+    for cand in (Path(__file__).resolve().parent.parent / "server" / ".env", Path.cwd() / ".env"):
+        if cand.is_file():
+            for line in cand.read_text().splitlines():
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, _, v = line.partition("=")
+                    os.environ.setdefault(k.strip(), v.strip().strip("'\""))
+            break
+
+
+_load_env_file()
+
 BASE = os.environ["SNOW_INSTANCE_URL"].rstrip("/")
 AUTH = (os.environ["SNOW_USERNAME"], os.environ["SNOW_PASSWORD"])
 
@@ -44,8 +61,13 @@ def dt(hours_ago: float) -> str:
     )
 
 
-def upsert(table: str, key_field: str, key_value: str, payload: dict) -> str:
-    """Create or update a record keyed on key_field=key_value. Returns sys_id."""
+def upsert(table: str, key_field: str, key_value: str, payload: dict,
+           update: bool = True) -> str:
+    """Create or update a record keyed on key_field=key_value. Returns sys_id.
+
+    update=False makes it create-only: needed for kb_knowledge, where a
+    published article is version-controlled and direct updates are ACL-blocked.
+    """
     r = client.get(
         f"/api/now/table/{table}",
         params={"sysparm_query": f"{key_field}={key_value}", "sysparm_fields": "sys_id",
@@ -55,6 +77,9 @@ def upsert(table: str, key_field: str, key_value: str, payload: dict) -> str:
     existing = r.json().get("result", [])
     if existing:
         sys_id = existing[0]["sys_id"]
+        if not update:
+            print(f"  = exists (create-only) {table}: {key_value}")
+            return sys_id
         client.patch(f"/api/now/table/{table}/{sys_id}", json=payload).raise_for_status()
         print(f"  ~ updated {table}: {key_value}")
         return sys_id
@@ -214,7 +239,8 @@ def main() -> None:
         payload = {"text": text, "workflow_state": "published", "active": "true"}
         if base:
             payload["kb_knowledge_base"] = base
-        kb_article_ids.append(upsert("kb_knowledge", "short_description", title, payload))
+        kb_article_ids.append(
+            upsert("kb_knowledge", "short_description", title, payload, update=False))
 
     # --- A prior, resolved incident ----------------------------------------
     # A data policy makes close_code mandatory on closed incidents, and the
@@ -245,10 +271,151 @@ def main() -> None:
         },
     )
 
+    # ======================================================================
+    # Story enrichment: depth for demo questions beyond the core beat
+    # ======================================================================
+
+    # People — so get_ci_owner returns actual escalation targets
+    users = {
+        "jordan.reyes": ("Jordan", "Reyes", grp_storefront),
+        "sam.okafor": ("Sam", "Okafor", grp_platform),
+        "alex.chen": ("Alex", "Chen", grp_storefront),
+    }
+    for uname, (first, last, grp) in users.items():
+        uid = upsert(
+            "sys_user", "user_name", uname,
+            {"first_name": first, "last_name": last, "active": "true",
+             "email": f"{uname}@example.com"},
+        )
+        if not get_sys_id("sys_user_grmember", f"user={uid}^group={grp}"):
+            client.post("/api/now/table/sys_user_grmember",
+                        json={"user": uid, "group": grp}).raise_for_status()
+            print(f"  + grmember {uname}")
+
+    # External vendor CI + Payments service — deeper blast-radius answers
+    ci_ids["paylinity-provider"] = upsert(
+        "cmdb_ci_appl", "name", "paylinity-provider",
+        {"short_description": "Paylinity — external SaaS payment provider (third party).",
+         "support_group": grp_platform, "operational_status": "1",
+         "environment": "production"},
+    )
+    svc_payments = upsert(
+        "cmdb_ci_service", "name", "Payments",
+        {"short_description": "Payment acceptance business service.",
+         "support_group": grp_platform, "operational_status": "1"},
+    )
+    if rel_type:
+        for parent, child in [
+            (ci_ids["payment-gateway"], ci_ids["paylinity-provider"]),
+            (svc_payments, ci_ids["payment-gateway"]),
+        ]:
+            if not get_sys_id("cmdb_rel_ci", f"parent={parent}^child={child}"):
+                client.post("/api/now/table/cmdb_rel_ci",
+                            json={"parent": parent, "child": child,
+                                  "type": rel_type}).raise_for_status()
+                print("  + cmdb_rel_ci (enrichment)")
+
+    # A scheduled change in the near future — "will anything conflict?" beat
+    upsert(
+        "change_request", "short_description",
+        "Rotate TLS certificates on payment-gateway",
+        {
+            "type": "normal", "cmdb_ci": ci_ids["payment-gateway"],
+            "assignment_group": grp_platform, "risk": "3",
+            "start_date": dt(-6), "end_date": dt(-7),  # tonight (+6h .. +7h)
+            "description": (
+                "Scheduled rotation of TLS certificates on payment-gateway. "
+                "Brief connection resets expected during rotation."
+            ),
+        },
+    )
+
+    # A red-herring recent change on a different CI — relevance discrimination
+    upsert(
+        "change_request", "short_description",
+        "Apply Postgres minor patch to storefront-db",
+        {
+            "type": "normal", "cmdb_ci": ci_ids["storefront-db"],
+            "assignment_group": grp_platform, "risk": "4",
+            "start_date": dt(26), "end_date": dt(25),
+            "description": (
+                "Routine minor version patch on storefront-db. Applied via rolling "
+                "restart of replicas; primary failover completed without error."
+            ),
+        },
+    )
+
+    # A planned maintenance window record — "anything known coming up?" beat
+    upsert(
+        "cmdb_ci_outage", "short_description",
+        "Quarterly maintenance window: storefront-db",
+        {
+            "cmdb_ci": ci_ids["storefront-db"], "type": "planned",
+            "begin": dt(-12), "end": dt(-13),  # +12h .. +13h
+            "details": "Quarterly patching window. Read replicas serve traffic; brief elevated latency expected.",
+        },
+    )
+
+    # A second known error on the payments path — recurring-issue material
+    upsert(
+        "problem", "short_description",
+        "Intermittent 502s from payment-gateway during Paylinity settlement window",
+        {
+            "cmdb_ci": ci_ids["payment-gateway"], "known_error": "true",
+            "description": (
+                "Paylinity's daily settlement batch (18:00–18:30 UTC) intermittently "
+                "slows their API; payment-gateway surfaces this as 502s under load."
+            ),
+            "workaround": (
+                "Enable the gateway retry policy (RETRY_POLICY=settlement) during the "
+                "window. Do NOT fail over providers mid-window — settlement state is "
+                "not transferable."
+            ),
+        },
+    )
+
+    # More incident history with instructive close notes
+    for short_desc, ci, notes in [
+        ("Payment failures during Paylinity settlement window",
+         ci_ids["payment-gateway"],
+         "502 spike 18:05–18:25 UTC traced to Paylinity settlement batch (confirmed "
+         "on their status page). Enabled settlement retry policy and escalated to "
+         "vendor TAM; resolved by vendor. See PRB for the standing workaround."),
+        ("Storefront slow pages from database connection pool exhaustion",
+         ci_ids["storefront-db"],
+         "Checkout latency traced to exhausted connection pool in checkout-service "
+         "(max 20). Raised pool max to 50 via config change and added pool "
+         "saturation alerting. No further recurrence."),
+    ]:
+        upsert(
+            "incident", "short_description", short_desc,
+            {"cmdb_ci": ci, "assignment_group": grp_platform, "priority": "2",
+             "state": "7", "close_code": close_code, "close_notes": notes},
+        )
+
+    # Two more runbooks (publish in UI afterwards — see post-seed check)
+    for title, text in [
+        ("Runbook: payment-gateway 5xx / Paylinity degradation",
+         "1. Check active outages and the Paylinity status page.\n"
+         "2. If within 18:00-18:30 UTC, suspect the settlement window (see known "
+         "error PRB) and enable RETRY_POLICY=settlement.\n"
+         "3. Do not fail over providers during the settlement window.\n"
+         "4. Escalate to Platform Ops and the Paylinity TAM if errors exceed 30 min."),
+        ("Runbook: storefront-db connection pool exhaustion",
+         "1. Symptom: storefront latency with idle database CPU.\n"
+         "2. Check pool saturation metrics for checkout-service.\n"
+         "3. Mitigate: restart checkout-service pods to clear leaked connections.\n"
+         "4. Fix: raise pool max in checkout-service config via normal change."),
+    ]:
+        payload = {"text": text, "workflow_state": "published", "active": "true"}
+        if kb_default:
+            payload["kb_knowledge_base"] = kb_default
+        upsert("kb_knowledge", "short_description", title, payload, update=False)
+
     # --- Post-seed check: are the KB articles actually published? ----------
     drafts = client.get(
         "/api/now/table/kb_knowledge",
-        params={"sysparm_query": "short_descriptionLIKEcheckout^ORshort_descriptionLIKEpromo",
+        params={"sysparm_query": "short_descriptionLIKEcheckout^ORshort_descriptionLIKEpromo^ORshort_descriptionLIKEpayment^ORshort_descriptionLIKEstorefront",
                 "sysparm_fields": "sys_id,number,workflow_state", "sysparm_limit": "10"},
     ).json().get("result", [])
     pending = [r for r in drafts if r.get("workflow_state") != "published"]

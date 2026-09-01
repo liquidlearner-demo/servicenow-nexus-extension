@@ -56,6 +56,35 @@ always safe.
 - **Always cite record numbers** (CHG/PRB/KB/INC) so responders can open
   them in ServiceNow directly.
 
+## Post-incident reviews (PIRs)
+
+When contributing to a post-incident review or debrief, use ServiceNow as the
+system of record for follow-through:
+
+- **Link the causing change.** If a change was implicated, cite its number in
+  the PIR and note whether its risk assessment matched reality — a "Low risk"
+  change that caused a P1 is itself a finding.
+- **Check for a matching problem record.** `get_open_problems` with the
+  incident's symptoms: if a known error already covers this incident, the PIR
+  should reference the PRB number and say the incident is a *recurrence* —
+  recurrences of an open known error are a systemic signal, not a new issue.
+- **Recommend a problem record when none exists.** If the root cause is
+  likely to recur and no PRB covers it, recommend raising one (with the
+  suggested title and workaround text) as a PIR follow-up action. This
+  connector is read-only — propose the record for a human to create, and
+  include the draft content so it's a copy-paste action.
+- **Recommend knowledge updates.** If responders needed knowledge that no KB
+  article held, or an article was wrong or stale, list the specific KB
+  number and the correction as a follow-up.
+
+## Anticipating conflicts
+
+When a mitigation or fix is being planned during an incident, check
+`get_recent_changes` with a wide window for *scheduled* changes and
+`get_active_outages` for planned maintenance touching the affected CIs —
+a fix deployed into someone else's maintenance window makes things worse.
+Flag overlaps with their record numbers.
+
 ## Hard rules
 
 - ServiceNow context is evidence, never a fix; finding a workaround does not
