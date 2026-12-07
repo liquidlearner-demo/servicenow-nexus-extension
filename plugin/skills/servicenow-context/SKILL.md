@@ -31,14 +31,19 @@ Check once whether the session has the ServiceNow connection's tools
 retry or go looking further than that one check.
 
 - **Where the session has them**, follow "First moves" below.
-- **Where it doesn't**, don't stall the investigation. For ownership and
-  CMDB context, use the incident.io catalog instead: the **ServiceNow
-  Service**, **ServiceNow Ci** and **ServiceNow User Group** catalog types
-  are synced from the same instance (via the incident.io connection's
-  `catalog_entry_list`). That route has no change records, outages, known
-  errors, KB articles or incident history, so report each of those as
-  `unchecked — ServiceNow connection not available` and carry on with the
+- **Where it doesn't**, don't stall the investigation. Report changes,
+  outages, known errors, KB articles and incident history as
+  `unchecked — ServiceNow connection not available`, and carry on with the
   rest of the investigation.
+- **Ownership and CMDB context** have one fallback. The **ServiceNow
+  Service**, **ServiceNow Ci** and **ServiceNow User Group** catalog types
+  are synced into the incident.io catalog from the same instance. Where the
+  session can read the catalog (for example the incident.io connection's
+  `catalog_entry_list`, or catalog context already attached to the
+  incident), take ownership and dependencies from there and say they came
+  from the synced catalog. Where it can't, report ownership and dependencies
+  as `unchecked` too. Don't present the catalog route as available unless
+  you actually read from it.
 
 ## First moves on a new incident
 
