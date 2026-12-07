@@ -1,49 +1,119 @@
 ---
 name: servicenow-context
 description: >-
-  Pull enterprise context from ServiceNow during an investigation via the
-  ServiceNow MCP connector. ALWAYS trigger at the start of a new incident
-  investigation when the affected service or component is tracked in
-  ServiceNow (in enterprise environments, assume it is): the first action is
-  get_recent_changes for the affected CI — a recent change is the most common
-  enterprise root cause — followed by get_active_outages to rule out an
-  already-known degradation. Also use whenever the investigation needs
-  dependency or ownership context (CMDB), a documented workaround (known
-  errors), an operational runbook (knowledge base), or precedent from how
-  similar incidents were resolved. All tools are read-only.
+  Pull enterprise context from ServiceNow during an investigation or chat:
+  recent change records as root-cause candidates, active outages, CMDB
+  dependencies and ownership, known errors with workarounds, knowledge-base
+  runbooks, and how similar incidents were resolved. Use whenever an incident
+  touches a service or CI tracked in ServiceNow, or anyone asks about a CHG,
+  PRB, KB or INC record. Read-only; when the ServiceNow connection isn't
+  available, the skill says what it couldn't check and the investigation
+  carries on without it.
+metadata:
+  incident-io-plugin-version: "mcp"
 ---
 
 # ServiceNow context
 
 ServiceNow is this organisation's system of record for changes, the CMDB,
 known errors, operational knowledge, and ITSM incident history. Access is via
-the **ServiceNow MCP connector**. Every tool is read-only — using them is
-always safe.
+the **ServiceNow connection** (the ServiceNow MCP connector). Every tool on it
+is read-only, so calling them is always safe. Change records are the most
+common enterprise root cause, which is why they come first. But a change
+only counts as a candidate when its timing actually lines up with the
+incident, and ServiceNow's timestamps need care before you can say that (see
+"Timestamps" below).
+
+## Before the first call: is the connection here?
+
+Check once whether the session has the ServiceNow connection's tools
+(`get_recent_changes`, `get_active_outages`, `get_ci`, and so on). Don't
+retry or go looking further than that one check.
+
+- **Where the session has them**, follow "First moves" below.
+- **Where it doesn't**, don't stall the investigation. For ownership and
+  CMDB context, use the incident.io catalog instead: the **ServiceNow
+  Service**, **ServiceNow Ci** and **ServiceNow User Group** catalog types
+  are synced from the same instance (via the incident.io connection's
+  `catalog_entry_list`). That route has no change records, outages, known
+  errors, KB articles or incident history, so report each of those as
+  `unchecked — ServiceNow connection not available` and carry on with the
+  rest of the investigation.
 
 ## First moves on a new incident
 
-1. **`get_recent_changes(ci_name=<affected service>)`** before forming
-   hypotheses. A change whose window overlaps incident start is a strong
-   root-cause candidate — say so explicitly and cite the change number
-   (e.g. CHG0030001). Widen `hours_back` to 168 if the default window is
-   empty. "No recent changes" is also a finding — cite it.
-2. **`get_active_outages()`** — if a known outage covers an upstream
-   dependency, the incident may be collateral; surface that rather than
+Start from what the incident already carries: the affected service or CI
+name, and the incident's start time (or the first alert's time if it has no
+start). Then make these two calls together:
+
+1. **`get_recent_changes(ci_name: "<affected CI>")`**. The default window
+   is the last 48 hours. If it comes back empty, widen it once with
+   `hours_back: 168`. "No changes found" is also a finding, so report it with
+   the window you searched.
+2. **`get_active_outages()`**. If a known outage covers an upstream
+   dependency, the incident may be collateral. Surface that rather than
    investigating the symptom in isolation.
+
+## Timestamps
+
+The connection returns ServiceNow *display* values: date-times like
+`2026-12-01 05:30:00` with **no timezone marker**. They are in the
+instance's display timezone, not UTC.
+
+| Instance | Display timezone of the connector's user | Last verified |
+|---|---|---|
+| ServiceNow PDI behind the ServiceNow connection | America/Los_Angeles (instance default; the integration user has no zone set) | 2026-12-07 |
+
+- Convert to the incident's timezone using this table before comparing
+  times, and show the original value next to the converted one.
+- If the instance isn't in the table, or a converted time disagrees with
+  other evidence (an alert or a deploy event with an explicit zone), say
+  the ServiceNow zone is unconfirmed and don't make a sub-day timing claim.
+- To re-check the zone, read the integration user's `time_zone` in
+  ServiceNow (empty means the instance default), or ask the user. Then
+  update the row and its date.
+
+## Judging a change's timing
+
+The 48-hour window is a *search* window, not evidence of proximity. Finding
+a change inside it proves nothing about timing on its own.
+
+For every change you mention, give:
+
+- its planned or actual window (`start_date` to `end_date`), converted per
+  "Timestamps";
+- the interval from that window to the incident's start, e.g. "ended 3h 10m
+  before incident start" or "window overlaps incident start".
+
+Then classify it:
+
+- **Strong candidate**: the window overlaps the incident start, or ended
+  within a few hours before it. Say so explicitly and cite the change number
+  (e.g. CHG0030001).
+- **Weak candidate**: it ended earlier, but it touches the affected CI or a
+  direct dependency. Give the interval and say why it might still matter
+  (e.g. a delayed rollout or a cache that expires).
+- **Not a candidate**: it's on an unrelated CI, or it started after the
+  incident began.
+
+Never write "just before", "right before" or "immediately preceding" unless
+the interval you computed supports it. When the times can't be compared
+(missing `start_date`, or an unconfirmed zone), say that instead of
+implying proximity.
 
 ## When to reach for the rest
 
-- **Blast radius / upstream candidates:** `get_ci` then
-  `get_ci_dependencies` — what the affected CI depends on (candidate causes)
-  and what depends on it (candidate impact).
-- **Documented workaround:** `get_open_problems` — a known-error record with
+- **Blast radius / upstream candidates:** `get_ci`, then
+  `get_ci_dependencies`, for what the affected CI depends on (candidate
+  causes) and what depends on it (candidate impact).
+- **Documented workaround:** `get_open_problems`. A known-error record with
   a workaround is a pre-approved mitigation; surface it verbatim.
-- **Runbooks:** `search_knowledge` with the observed symptoms — published
+- **Runbooks:** `search_knowledge` with the observed symptoms, for published
   operational procedures and known-error articles.
-- **Precedent:** `find_similar_incidents` — close notes say what actually
+- **Precedent:** `find_similar_incidents`. Close notes say what actually
   fixed comparable incidents; often the fastest path to a hypothesis.
-- **Escalation targets:** `get_ci_owner` — the support group and members for
-  a CI when the owning team isn't already in the incident.
+- **Escalation targets:** `get_ci_owner`, for the support group and members
+  of a CI when the owning team isn't already in the incident.
 
 ## Reading the results
 
@@ -52,9 +122,27 @@ always safe.
   conclusions on them, and flag stale-looking records (old `sys_updated_on`).
 - **Rely on timestamps and descriptions over state labels.** Change states
   vary by workflow configuration; a change sitting in "Authorize" may well
-  have been deployed. The planned window and description are the evidence.
+  have been deployed. The planned window and description are the evidence,
+  read through the "Timestamps" rules above.
 - **Always cite record numbers** (CHG/PRB/KB/INC) so responders can open
   them in ServiceNow directly.
+- **An empty result is a finding, a failed call is a gap.** "No changes
+  found in the last 48h" means none were found. An error or timeout means
+  the question went unanswered: report it as `unchecked`, never as "none".
+
+## What to report
+
+End your ServiceNow findings with these headings. A section you couldn't
+answer reads `unchecked — <why>`, never left out:
+
+- **Changes**: each candidate with its number, window (converted, with the
+  original value), interval to incident start and classification. Or "none
+  found in <window>".
+- **Active outages**: relevant outages with their numbers, or none.
+- **Ownership and dependencies**: owning group and key dependencies, noted
+  as CMDB claims.
+- **Known errors and runbooks**: PRB/KB numbers and the workaround text.
+- **Precedent**: similar INCs and what fixed them.
 
 ## Post-incident reviews (PIRs)
 
