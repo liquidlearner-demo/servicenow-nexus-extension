@@ -10,7 +10,7 @@ description: >-
   available, the skill says what it couldn't check and the investigation
   carries on without it.
 metadata:
-  incident-io-plugin-version: "mcp"
+  incident-io-plugin-version: "1.20261208.683"
 ---
 
 # ServiceNow context
@@ -54,10 +54,32 @@ start). Then make these two calls together:
 1. **`get_recent_changes(ci_name: "<affected CI>")`**. The default window
    is the last 48 hours. If it comes back empty, widen it once with
    `hours_back: 168`. "No changes found" is also a finding, so report it with
-   the window you searched.
+   the window you searched. With no incident and no start time to anchor on,
+   use "Questions about a change, with no incident" below instead.
 2. **`get_active_outages()`**. If a known outage covers an upstream
    dependency, the incident may be collateral. Surface that rather than
    investigating the symptom in isolation.
+
+## Questions about a change, with no incident
+
+Some questions are about the change record itself: "when does the Postgres
+patch run?", "what's scheduled on the database?", "any changes touching
+payments this month?". There is no incident start to anchor on, and the
+48-hour and 168-hour windows are the wrong size.
+
+`hours_back` counts back from now by when the record was **last updated**,
+not by its planned window. A change raised three weeks ago and not edited
+since is outside a seven-day search, whether its window is past or still to
+come.
+
+- Search with `hours_back: 720` from the first call. Where the question
+  names a longer period, cover that period.
+- If that is empty, search once more with `hours_back: 2160`, then stop.
+- Answer from the record's `start_date` and `end_date`, converted per
+  "Timestamps" below, and say whether the window is past or still to come.
+- If both searches are empty, say no matching change was found in the last
+  90 days of record updates, and ask for the change number. Don't report
+  "none" from a narrower search.
 
 ## Timestamps
 
@@ -173,7 +195,9 @@ system of record for follow-through:
 ## Anticipating conflicts
 
 When a mitigation or fix is being planned during an incident, check
-`get_recent_changes` with a wide window for *scheduled* changes and
+`get_recent_changes` with `hours_back: 720` for *scheduled* changes (the
+window counts record updates, so a narrow one misses changes planned weeks
+ago) and
 `get_active_outages` for planned maintenance touching the affected CIs —
 a fix deployed into someone else's maintenance window makes things worse.
 Flag overlaps with their record numbers.
